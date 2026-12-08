@@ -117,14 +117,14 @@ async fn main(low_priority_spawner: Spawner) {
     let material_clk = ExtiInput::new(board.pins.d2, peripherals.EXTI10, Pull::Up, Irqs);
     let material_dt = ExtiInput::new(board.pins.d3, peripherals.EXTI9, Pull::Up, Irqs);
     low_priority_spawner
-        .spawn(encoder_rotate_handler(Param::Material(None), material_clk, material_dt).unwrap());
+        .spawn(encoder_rotate_handler(Param::Material, material_clk, material_dt).unwrap());
 
     // species encoder
     let _species_sw = ExtiInput::new(board.pins.d4, peripherals.EXTI8, Pull::Up, Irqs);
     let species_clk = ExtiInput::new(board.pins.d5, peripherals.EXTI2, Pull::Up, Irqs);
     let species_dt = ExtiInput::new(board.pins.d6, peripherals.EXTI12, Pull::Up, Irqs);
     low_priority_spawner
-        .spawn(encoder_rotate_handler(Param::Species(None), species_clk, species_dt).unwrap());
+        .spawn(encoder_rotate_handler(Param::Species, species_clk, species_dt).unwrap());
 
     // shape switch (3PST)
     let sine = ExtiInput::new(board.pins.d19, peripherals.EXTI6, Pull::Up, Irqs);
@@ -150,10 +150,10 @@ async fn main(low_priority_spawner: Spawner) {
         pot_handler(
             pot_adc,
             [
-                (Param::Temp(None), temp_pot),
-                (Param::Mix(None), mix_pot),
-                (Param::Bandwidth(None), bandwidth_pot),
-                (Param::LfoFreq(None), lfo_freq_pot),
+                (Param::Temp, temp_pot),
+                (Param::Mix, mix_pot),
+                (Param::Bandwidth, bandwidth_pot),
+                (Param::LfoFreq, lfo_freq_pot),
             ],
         )
         .unwrap(),
@@ -175,8 +175,6 @@ async fn main(low_priority_spawner: Spawner) {
     )
     .into_buffered_graphics_mode();
 
-    // Retry rather than panic: this panel can NACK a first write and accept the
-    // next one, and a dropped init is not worth taking the synth down for.
     for _ in 0..3 {
         if display.init().is_ok() {
             break;

@@ -142,9 +142,9 @@ pub async fn shape_switch_handler(mut pins: [(Waveform, ExtiInput<'static, Async
             .find(|(_, pin)| pin.is_low())
             .map(|(shape, _)| *shape)
         {
-            if last_shape != shape {
+            if last_shape != Some(shape) {
                 message.clear();
-                write!(message, "shape switch: d{}", shape);
+                write!(message, "shape switch: {:?}", shape);
                 serial_log(&message);
 
                 CONTROL_BUFFER.send(ControlEvent::Shape(shape)).await;
@@ -186,7 +186,7 @@ pub async fn control_handler(voice: &'static SharedVoice) {
                     _ => {}
                 },
                 ControlEvent::Shape(value) => {
-                    voice.set_waveform(waveform);
+                    voice.set_waveform(value);
                 }
                 ControlEvent::Temp(value) => {
                     // TODO: update this when temp is made continuous
@@ -213,8 +213,8 @@ pub async fn control_handler(voice: &'static SharedVoice) {
             };
         });
 
-        match param {
-            Param::Material | Param::Species => {
+        match control_event {
+            ControlEvent::Material(_v) | ControlEvent::Species(_v) => {
                 DISPLAY_REFRESH.send(true).await;
             }
             _ => {}
