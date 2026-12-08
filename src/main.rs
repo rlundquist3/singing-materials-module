@@ -38,7 +38,7 @@ use static_cell::StaticCell;
 
 use crate::{
     audio::audio_handler,
-    controls::{Param, encoder_rotate_handler, pot_handler, shape_switch_handler},
+    controls::{Param, encoder_rotate_handler, pot_handler, shape_switch_handler, v_oct_handler},
     display::{DISPLAY_ADDRESS, DISPLAY_REFRESH, Display, display_handler},
 };
 
@@ -158,6 +158,10 @@ async fn main(low_priority_spawner: Spawner) {
         )
         .unwrap(),
     );
+
+    // let v_oct = board.pins.d22.degrade_adc();
+    // let v_oct_adc = Adc::new(peripherals.ADC2);
+    // audio_executor.spawn(v_oct_handler(v_oct_adc, v_oct).unwrap());
     // End control setup
 
     // Start display setup

@@ -13,6 +13,7 @@ use dsp_core::engines::singing_materials::voice::SingingMaterialsVoice;
 use dsp_core::oscillator::Waveform;
 use dsp_core::utils::LFO_FREQ_RANGE;
 use embassy_futures::select::select_array;
+use embassy_stm32::peripherals::ADC2;
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 use embassy_time::{Duration, Instant, Timer};
 use heapless::String;
@@ -110,7 +111,7 @@ pub async fn pot_handler(
                 let percent = value as f32 / POT_MAX as f32;
 
                 message.clear();
-                let _ = write!(message, "pot: {} ({}%)", value, (percent * 100.0) as u32,);
+                let _ = write!(message, "pot: {} ({}%)", value, (percent * 100.0) as u32);
                 serial_log(&message);
                 if let Some(control_event) = match param {
                     Param::Temp => Some(ControlEvent::Temp(percent)),
@@ -129,6 +130,36 @@ pub async fn pot_handler(
     }
 }
 
+const V_OCT_POLL_INTERVAL: Duration = Duration::from_millis(20);
+const V_OCT_THRESHOLD: u16 = u16::MAX / 1000;
+const V_OCT_SCALE: f32 = 0.316;
+const V_OCT_OFFSET: f32 = 1.685;
+#[embassy_executor::task]
+pub async fn v_oct_handler(mut adc: Adc<'static, ADC2>, mut input: AnyAdcChannel<'static, ADC2>) {
+    let mut last_value: Option<u16> = None;
+    let mut message: String<48> = String::new();
+
+    loop {
+        let value = adc.blocking_read(&mut input, SampleTime::CYCLES64_5);
+        let changed = match last_value {
+            Some(last) => value.abs_diff(last) >= V_OCT_THRESHOLD,
+            None => true,
+        };
+
+        if changed {
+            message.clear();
+            let adc_volts = value as f32 * 3.3 / u16::MAX as f32;
+            let input_volts = (adc_volts - V_OCT_OFFSET) / V_OCT_SCALE;
+            let _ = write!(message, "v_oct: {} ({:.3} V)", value, input_volts);
+            serial_log(&message);
+
+            last_value = Some(value);
+        }
+
+        Timer::after(V_OCT_POLL_INTERVAL).await;
+    }
+}
+
 const SWITCH_DEBOUNCE: Duration = Duration::from_millis(10);
 
 #[embassy_executor::task]
@@ -144,7 +175,7 @@ pub async fn shape_switch_handler(mut pins: [(Waveform, ExtiInput<'static, Async
         {
             if last_shape != Some(shape) {
                 message.clear();
-                write!(message, "shape switch: {:?}", shape);
+                let _ = write!(message, "shape switch: {:?}", shape);
                 serial_log(&message);
 
                 CONTROL_BUFFER.send(ControlEvent::Shape(shape)).await;
