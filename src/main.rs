@@ -38,7 +38,10 @@ use static_cell::StaticCell;
 
 use crate::{
     audio::audio_handler,
-    controls::{Param, encoder_rotate_handler, pot_handler, shape_switch_handler, v_oct_handler},
+    controls::{
+        Param, control_handler, encoder_rotate_handler, pot_handler, shape_switch_handler,
+        v_oct_handler,
+    },
     display::{DISPLAY_ADDRESS, DISPLAY_REFRESH, Display, display_handler},
 };
 
@@ -128,16 +131,9 @@ async fn main(low_priority_spawner: Spawner) {
 
     // shape switch (3PST)
     let sine = ExtiInput::new(board.pins.d19, peripherals.EXTI6, Pull::Up, Irqs);
-    let saw = ExtiInput::new(board.pins.d20, peripherals.EXTI1, Pull::Up, Irqs);
-    let square = ExtiInput::new(board.pins.d21, peripherals.EXTI4, Pull::Up, Irqs);
-    low_priority_spawner.spawn(
-        shape_switch_handler([
-            (Waveform::Sine, sine),
-            (Waveform::Sawtooth, saw),
-            (Waveform::Square, square),
-        ])
-        .unwrap(),
-    );
+    let square = ExtiInput::new(board.pins.d20, peripherals.EXTI1, Pull::Up, Irqs);
+    low_priority_spawner
+        .spawn(shape_switch_handler([(Waveform::Sine, sine), (Waveform::Square, square)]).unwrap());
 
     // pots (temp, mix, bandwidth, lfo freq)
     let temp_pot = board.pins.d15.degrade_adc();
@@ -159,9 +155,12 @@ async fn main(low_priority_spawner: Spawner) {
         .unwrap(),
     );
 
+    low_priority_spawner.spawn(control_handler(voice).unwrap());
+
     // let v_oct = board.pins.d22.degrade_adc();
     // let v_oct_adc = Adc::new(peripherals.ADC2);
     // audio_executor.spawn(v_oct_handler(v_oct_adc, v_oct).unwrap());
+
     // End control setup
 
     // Start display setup

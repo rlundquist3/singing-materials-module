@@ -112,7 +112,7 @@ pub async fn pot_handler(
 
                 message.clear();
                 let _ = write!(message, "pot: {} ({}%)", value, (percent * 100.0) as u32);
-                serial_log(&message);
+                // serial_log(&message);
                 if let Some(control_event) = match param {
                     Param::Temp => Some(ControlEvent::Temp(percent)),
                     Param::Mix => Some(ControlEvent::Mix(percent)),
@@ -160,28 +160,34 @@ pub async fn v_oct_handler(mut adc: Adc<'static, ADC2>, mut input: AnyAdcChannel
     }
 }
 
-const SWITCH_DEBOUNCE: Duration = Duration::from_millis(10);
+const SWITCH_DEBOUNCE: Duration = Duration::from_millis(20);
 
 #[embassy_executor::task]
-pub async fn shape_switch_handler(mut pins: [(Waveform, ExtiInput<'static, Async>); 3]) {
+pub async fn shape_switch_handler(mut pins: [(Waveform, ExtiInput<'static, Async>); 2]) {
     let mut last_shape: Option<Waveform> = None;
     let mut message: String<32> = String::new();
 
     loop {
-        if let Some(shape) = pins
+        let shape = pins
             .iter()
             .find(|(_, pin)| pin.is_low())
-            .map(|(shape, _)| *shape)
-        {
-            if last_shape != Some(shape) {
-                message.clear();
-                let _ = write!(message, "shape switch: {:?}", shape);
-                serial_log(&message);
+            .map_or(Waveform::Sawtooth, |(shape, _)| *shape);
 
-                CONTROL_BUFFER.send(ControlEvent::Shape(shape)).await;
-                last_shape = Some(shape);
-            }
+        if last_shape != Some(shape) {
+            message.clear();
+            let _ = write!(
+                message,
+                "raw: d19={} d20={} {:?}",
+                pins[0].1.is_low() as u8,
+                pins[1].1.is_low() as u8,
+                shape
+            );
+            serial_log(&message);
+
+            CONTROL_BUFFER.send(ControlEvent::Shape(shape)).await;
+            last_shape = Some(shape);
         }
+
         select_array(pins.each_mut().map(|(_, pin)| pin.wait_for_any_edge())).await;
         Timer::after(SWITCH_DEBOUNCE).await;
     }

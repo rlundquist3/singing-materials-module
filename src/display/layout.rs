@@ -9,7 +9,7 @@ use embedded_graphics::{
     geometry::{Point, Size},
     mono_font::{
         MonoTextStyle,
-        ascii::{FONT_6X10, FONT_9X18},
+        ascii::{FONT_6X10, FONT_7X13},
     },
     pixelcolor::BinaryColor,
     primitives::{Circle, Primitive, Rectangle},
@@ -53,7 +53,7 @@ impl Drawable for Layout {
         D: DrawTarget<Color = Self::Color>,
     {
         let material_text_style: MonoTextStyle<'_, BinaryColor> =
-            MonoTextStyle::new(&FONT_9X18, BinaryColor::On);
+            MonoTextStyle::new(&FONT_7X13, BinaryColor::On);
         let material_text = Text::new(&self.material_name, Point::zero(), material_text_style);
 
         let species_text_style: MonoTextStyle<'_, BinaryColor> =
