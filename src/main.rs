@@ -157,9 +157,9 @@ async fn main(low_priority_spawner: Spawner) {
 
     low_priority_spawner.spawn(control_handler(voice).unwrap());
 
-    // let v_oct = board.pins.d22.degrade_adc();
-    // let v_oct_adc = Adc::new(peripherals.ADC2);
-    // audio_executor.spawn(v_oct_handler(v_oct_adc, v_oct).unwrap());
+    let v_oct = board.pins.d22.degrade_adc();
+    let v_oct_adc = Adc::new(peripherals.ADC2);
+    low_priority_spawner.spawn(v_oct_handler(v_oct_adc, v_oct, voice).unwrap());
 
     // End control setup
 
