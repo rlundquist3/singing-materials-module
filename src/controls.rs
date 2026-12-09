@@ -15,6 +15,7 @@ use dsp_core::utils::LFO_FREQ_RANGE;
 use dsp_core::voices::Voice;
 use embassy_futures::select::select_array;
 use embassy_stm32::peripherals::ADC2;
+use embassy_sync::watch::Watch;
 use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
 use embassy_time::{Duration, Instant, Timer};
 use heapless::String;
@@ -23,16 +24,50 @@ use logger::serial_log;
 use crate::{SharedVoice, display::DISPLAY_REFRESH};
 
 pub static CONTROL_BUFFER: Channel<CriticalSectionRawMutex, ControlEvent, 16> = Channel::new();
+pub static NAVIGATION_LOCATION: Watch<CriticalSectionRawMutex, usize, 2> = Watch::new();
+pub static IS_EDITING: AtomicBool = AtomicBool::new(false);
+pub static CV_PARAM: Watch<CriticalSectionRawMutex, Param, 3> = Watch::new();
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Param {
     Material,
     Species,
     Shape,
+    NoCV,
     Temp,
     Mix,
     Bandwidth,
     LfoFreq,
+}
+impl Param {
+    fn next_cv_param(&self, change: i8) -> Param {
+        let cv_params = [
+            Param::NoCV,
+            Param::Temp,
+            Param::Mix,
+            Param::Bandwidth,
+            Param::LfoFreq,
+        ];
+        let current_index = cv_params.iter().position(|p| p == self).unwrap_or(0);
+
+        cv_params[(current_index as i8 + change).rem_euclid(cv_params.len() as i8) as usize]
+    }
+}
+impl core::fmt::Display for Param {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let s = match self {
+            Param::Material => "material",
+            Param::Species => "species",
+            Param::Shape => "shape",
+            Param::NoCV => "none",
+            Param::Temp => "temp",
+            Param::Mix => "mix",
+            Param::Bandwidth => "bandwidth",
+            Param::LfoFreq => "lfo freq",
+        };
+
+        f.write_str(s)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -46,74 +81,117 @@ pub enum ControlEvent {
     LfoFreq(f32),
 }
 
-const ENCODER_DEBOUNCE: Duration = Duration::from_millis(250);
-
-#[embassy_executor::task(pool_size = 2)]
+const ENCODER_DEBOUNCE: Duration = Duration::from_millis(10);
+const NAVIGATION_LOCATION_COUNT: i8 = 3;
+#[embassy_executor::task]
 pub async fn encoder_rotate_handler(
-    param: Param,
     mut clk: ExtiInput<'static, Async>,
     dt: ExtiInput<'static, Async>,
 ) {
+    let mut navigation_rx = NAVIGATION_LOCATION.receiver().unwrap();
+    let navigation_tx = NAVIGATION_LOCATION.sender();
+    navigation_tx.send(0);
+
+    let mut cv_param_rx = CV_PARAM.receiver().unwrap();
+    let cv_param_tx = CV_PARAM.sender();
+    cv_param_tx.send(Param::NoCV);
+
     let mut start = Instant::now();
-    let mut last_clk_state = clk.get_level();
 
     loop {
-        clk.wait_for_any_edge().await;
-        let clk_state = clk.get_level();
-
-        if last_clk_state != clk_state {
-            let dt_state = dt.get_level();
-
-            if let Some(control_event) = match clk_state == dt_state {
-                true => match param {
-                    Param::Material => Some(ControlEvent::Material(-1)),
-                    Param::Species => Some(ControlEvent::Species(-1)),
-                    _ => None,
-                },
-                false => match param {
-                    Param::Material => Some(ControlEvent::Material(1)),
-                    Param::Species => Some(ControlEvent::Species(1)),
-                    _ => None,
-                },
-            } {
-                if start.elapsed() >= ENCODER_DEBOUNCE {
-                    CONTROL_BUFFER.send(control_event).await;
-                    start = Instant::now();
-                }
-            }
+        clk.wait_for_falling_edge().await;
+        Timer::after_millis(1).await;
+        if clk.is_high() {
+            continue;
         }
 
-        last_clk_state = clk_state;
+        if start.elapsed() >= ENCODER_DEBOUNCE {
+            let navigation_location = navigation_rx.get().await;
+            let dt_state = dt.get_level();
+            let change = if dt.is_high() { 1 } else { -1 };
+
+            let is_editing = IS_EDITING.load(Ordering::Relaxed);
+
+            if is_editing {
+                if let Some(control_event) = match navigation_location {
+                    0 => Some(ControlEvent::Material(change)),
+                    1 => Some(ControlEvent::Species(change)),
+                    2 => {
+                        let cv_param = cv_param_rx.get().await;
+                        cv_param_tx.send(cv_param.next_cv_param(change));
+                        let _ = DISPLAY_REFRESH.try_send(true);
+
+                        None
+                    }
+                    _ => None,
+                } {
+                    CONTROL_BUFFER.send(control_event).await;
+                }
+            } else {
+                navigation_tx.send(
+                    ((navigation_location as i8 + change).rem_euclid(NAVIGATION_LOCATION_COUNT))
+                        as usize,
+                );
+                let _ = DISPLAY_REFRESH.try_send(true);
+            }
+            start = Instant::now();
+        }
+    }
+}
+
+#[embassy_executor::task]
+pub async fn encoder_click_handler(mut sw: ExtiInput<'static, Async>) {
+    loop {
+        sw.wait_for_falling_edge().await;
+        IS_EDITING.fetch_xor(true, Ordering::Relaxed);
+        let _ = DISPLAY_REFRESH.try_send(true);
+        Timer::after(ENCODER_DEBOUNCE).await;
+        sw.wait_for_high().await;
+        Timer::after(ENCODER_DEBOUNCE).await;
     }
 }
 
 const POT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const POT_MAX: u16 = u16::MAX;
-const POT_THRESHOLD: u16 = POT_MAX / 100;
+const CV_MAX: u16 = 60_970;
+const CHANGE_THRESHOLD: f32 = 0.01;
 
 #[embassy_executor::task]
-pub async fn pot_handler(
+pub async fn pot_and_cv_handler(
     mut adc: Adc<'static, ADC1>,
     mut pot_params: [(Param, AnyAdcChannel<'static, ADC1>); 4],
+    mut cv_adc_channel: AnyAdcChannel<'static, ADC1>,
 ) {
-    let mut last_value: [Option<u16>; 4] = [None, None, None, None];
-    let mut message: String<48> = String::new();
+    let mut cv_param_rx = CV_PARAM.receiver().unwrap();
+
+    let mut last_values: [Option<f32>; 4] = [None; 4];
+    let mut last_cv_param = Param::NoCV;
 
     loop {
-        for (i, (param, adc_channel)) in pot_params.iter_mut().enumerate() {
-            let value = adc.blocking_read(adc_channel, SampleTime::CYCLES64_5);
+        let cv_param = cv_param_rx.get().await;
+        if cv_param != last_cv_param {
+            last_values = [None; 4];
+            last_cv_param = cv_param;
+        }
 
-            let changed = match last_value[i] {
-                Some(last) => value.abs_diff(last) >= POT_THRESHOLD,
+        for (i, (param, adc_channel)) in pot_params.iter_mut().enumerate() {
+            let cv_value = if *param == cv_param {
+                adc.blocking_read(&mut cv_adc_channel, SampleTime::CYCLES64_5) as f32
+                    / CV_MAX as f32
+            } else {
+                0.0
+            };
+            let pot_value =
+                adc.blocking_read(adc_channel, SampleTime::CYCLES64_5) as f32 / POT_MAX as f32;
+
+            let percent = (cv_value + pot_value).min(1.0);
+
+            let changed = match last_values[i] {
+                Some(last) => (percent - last).abs() >= CHANGE_THRESHOLD,
                 None => true,
             };
 
             if changed {
-                let percent = value as f32 / POT_MAX as f32;
-
-                message.clear();
-                let _ = write!(message, "pot: {} ({}%)", value, (percent * 100.0) as u32);
-                // serial_log(&message);
                 if let Some(control_event) = match param {
                     Param::Temp => Some(ControlEvent::Temp(percent)),
                     Param::Mix => Some(ControlEvent::Mix(percent)),
@@ -122,7 +200,7 @@ pub async fn pot_handler(
                     _ => None,
                 } {
                     CONTROL_BUFFER.send(control_event).await;
-                    last_value[i] = Some(value);
+                    last_values[i] = Some(percent);
                 }
             }
         }
@@ -233,7 +311,7 @@ pub async fn control_handler(voice: &'static SharedVoice) {
 
         match control_event {
             ControlEvent::Material(_v) | ControlEvent::Species(_v) => {
-                DISPLAY_REFRESH.send(true).await;
+                let _ = DISPLAY_REFRESH.try_send(true);
             }
             _ => {}
         }

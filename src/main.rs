@@ -39,8 +39,8 @@ use static_cell::StaticCell;
 use crate::{
     audio::audio_handler,
     controls::{
-        Param, control_handler, encoder_rotate_handler, pot_handler, shape_switch_handler,
-        v_oct_handler,
+        Param, control_handler, encoder_click_handler, encoder_rotate_handler, pot_and_cv_handler,
+        shape_switch_handler, v_oct_handler,
     },
     display::{DISPLAY_ADDRESS, DISPLAY_REFRESH, Display, display_handler},
 };
@@ -115,21 +115,14 @@ async fn main(low_priority_spawner: Spawner) {
     // End audio setup
 
     // Start control setup
-    // material encoder
-    let _material_sw = ExtiInput::new(board.pins.d1, peripherals.EXTI11, Pull::Up, Irqs);
-    let material_clk = ExtiInput::new(board.pins.d2, peripherals.EXTI10, Pull::Up, Irqs);
-    let material_dt = ExtiInput::new(board.pins.d3, peripherals.EXTI9, Pull::Up, Irqs);
-    low_priority_spawner
-        .spawn(encoder_rotate_handler(Param::Material, material_clk, material_dt).unwrap());
+    // encoder
+    let sw = ExtiInput::new(board.pins.d1, peripherals.EXTI11, Pull::Up, Irqs);
+    let clk = ExtiInput::new(board.pins.d2, peripherals.EXTI10, Pull::Up, Irqs);
+    let dt = ExtiInput::new(board.pins.d3, peripherals.EXTI9, Pull::Up, Irqs);
+    low_priority_spawner.spawn(encoder_click_handler(sw).unwrap());
+    low_priority_spawner.spawn(encoder_rotate_handler(clk, dt).unwrap());
 
-    // species encoder
-    let _species_sw = ExtiInput::new(board.pins.d4, peripherals.EXTI8, Pull::Up, Irqs);
-    let species_clk = ExtiInput::new(board.pins.d5, peripherals.EXTI2, Pull::Up, Irqs);
-    let species_dt = ExtiInput::new(board.pins.d6, peripherals.EXTI12, Pull::Up, Irqs);
-    low_priority_spawner
-        .spawn(encoder_rotate_handler(Param::Species, species_clk, species_dt).unwrap());
-
-    // shape switch (3PST)
+    // shape switch
     let sine = ExtiInput::new(board.pins.d19, peripherals.EXTI6, Pull::Up, Irqs);
     let square = ExtiInput::new(board.pins.d20, peripherals.EXTI1, Pull::Up, Irqs);
     low_priority_spawner
@@ -140,10 +133,11 @@ async fn main(low_priority_spawner: Spawner) {
     let mix_pot = board.pins.d16.degrade_adc();
     let bandwidth_pot = board.pins.d17.degrade_adc();
     let lfo_freq_pot = board.pins.d18.degrade_adc();
+    let cv_in = board.pins.d21.degrade_adc();
 
     let pot_adc = Adc::new(peripherals.ADC1);
     low_priority_spawner.spawn(
-        pot_handler(
+        pot_and_cv_handler(
             pot_adc,
             [
                 (Param::Temp, temp_pot),
@@ -151,6 +145,7 @@ async fn main(low_priority_spawner: Spawner) {
                 (Param::Bandwidth, bandwidth_pot),
                 (Param::LfoFreq, lfo_freq_pot),
             ],
+            cv_in,
         )
         .unwrap(),
     );
@@ -187,7 +182,7 @@ async fn main(low_priority_spawner: Spawner) {
     }
 
     low_priority_spawner.spawn(display_handler(display, voice).unwrap());
-    DISPLAY_REFRESH.send(true).await;
+    let _ = DISPLAY_REFRESH.try_send(true);
     serial_log("Display Initialized");
     // End display setup
 }

@@ -5,12 +5,16 @@ use embassy_stm32::{
     i2c::{I2c, Master},
     mode::Blocking,
 };
-use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel};
+use embassy_sync::{blocking_mutex::raw::CriticalSectionRawMutex, channel::Channel, watch::Watch};
 use embassy_time::Timer;
 use embedded_graphics::prelude::*;
 use ssd1306::{Ssd1306, prelude::*};
 
-use crate::{SharedVoice, display::layout::Layout};
+use crate::{
+    SharedVoice,
+    controls::{CV_PARAM, NAVIGATION_LOCATION},
+    display::layout::Layout,
+};
 
 mod layout;
 
@@ -32,14 +36,21 @@ pub static DISPLAY_REFRESH: Channel<CriticalSectionRawMutex, bool, 2> = Channel:
 #[embassy_executor::task]
 pub async fn display_handler(mut display: Display, voice: &'static SharedVoice) {
     let display_area = display.bounding_box();
+    let mut navigation_rx = NAVIGATION_LOCATION.receiver().unwrap();
+
+    let mut cv_param_rx = CV_PARAM.receiver().unwrap();
 
     loop {
         let _ = DISPLAY_REFRESH.receive().await;
         display.clear_buffer();
 
+        let navigation_location = navigation_rx.get().await;
+        let cv_param = cv_param_rx.get().await;
+
         let voice_clone = voice.lock(|v: &RefCell<SingingMaterialsVoice>| v.borrow().clone());
 
-        let _d = Layout::new(display_area, voice_clone).draw(&mut display);
+        let _d = Layout::new(display_area, voice_clone, cv_param, navigation_location)
+            .draw(&mut display);
 
         if display.flush().is_err() {
             Timer::after_millis(2).await;
